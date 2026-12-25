@@ -179,42 +179,112 @@ write.csv(
   row.names = FALSE
 )
 
-# 6. Generate the Delta-BIC distribution figure -------------------------------
-plot_df <- gmm_df %>%
+
+# 6. Generate the High-Impact Delta-BIC Distribution Figure -------------------
+
+# Basic statistics
+total_pathways <- nrow(gmm_df)
+
+retained_n <- sum(gmm_df$Delta_BIC > 10, na.rm = TRUE)
+
+retained_pct <- round(
+  100 * retained_n / total_pathways,
+  1
+)
+
+# Classify pathways according to the Delta-BIC threshold
+gmm_df <- gmm_df %>%
   mutate(
-    Group = if_else(Delta_BIC > 10, "Retained", "Filtered"),
-    Group = factor(Group, levels = c("Filtered", "Retained"))
+    Group = ifelse(
+      Delta_BIC > 10,
+      "Retained (ΔBIC > 10)",
+      "Not retained"
+    )
   )
 
+# Build the high-impact plot
 p_bic <- ggplot(
-  plot_df,
-  aes(x = Delta_BIC, fill = Group)
+  gmm_df,
+  aes(
+    x = Delta_BIC,
+    fill = Group
+  )
 ) +
   geom_histogram(
     bins = 40,
-    alpha = 0.95,
-    color = "white"
+    color = "white",
+    alpha = 0.95
   ) +
+
+  # Threshold line
   geom_vline(
     xintercept = 10,
     linetype = "dashed",
-    linewidth = 1,
-    color = "#D62728"
+    color = "#D62728",
+    linewidth = 1
   ) +
+
+  # Colour scale
   scale_fill_manual(
     values = c(
-      "Filtered" = "#9ECAE1",
-      "Retained" = "#1F4E79"
+      "Not retained" = "#9ecae1",
+      "Retained (ΔBIC > 10)" = "#1f4e79"
     )
   ) +
-  theme_classic(base_size = 13) +
+
+  # Theme
+  theme_classic(base_size = 14) +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold")
+  ) +
+
   labs(
-    title = expression(Delta * "BIC distribution across pathways"),
-    x = expression(Delta * "BIC"),
-    y = "Pathway count",
+    title = "Distribution of ΔBIC Across GSVA Pathways",
+    x = "ΔBIC (Best GMM vs 1-component model)",
+    y = "Number of pathways",
     fill = NULL
   )
 
+# Determine histogram maximum for dynamic annotation placement
+max_count <- max(
+  ggplot_build(p_bic)$data[[1]]$count,
+  na.rm = TRUE
+)
+
+# Add threshold annotation
+p_bic <- p_bic +
+  annotate(
+    "text",
+    x = 10,
+    y = max_count * 0.95,
+    label = "ΔBIC = 10\n(Very strong evidence)",
+    hjust = -0.1,
+    color = "#D62728",
+    size = 4.5
+  ) +
+
+  # Add retained pathway count and percentage
+  annotate(
+    "text",
+    x = max(gmm_df$Delta_BIC, na.rm = TRUE) * 0.6,
+    y = max_count * 0.75,
+    label = paste0(
+      "Retained: ",
+      retained_n,
+      " / ",
+      total_pathways,
+      " (",
+      retained_pct,
+      "%)"
+    ),
+    hjust = 0,
+    size = 5,
+    fontface = "bold"
+  )
+
+# Export SVG
 ggsave(
   filename = file.path(output_dir, "bic_distribution.svg"),
   plot = p_bic,
