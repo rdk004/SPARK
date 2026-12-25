@@ -1,30 +1,28 @@
+
 # ============================================================================
 # SPARK — Graph-based Module Discovery
 # ============================================================================
 #
-# Description:
-# Construction of pathway co-activity networks and identification of stable
-# transcriptomic pathway modules using Leiden community detection and
-# resolution optimisation.
+# Methodology:
+#   - Signed WGCNA adjacency network
+#   - Leiden community detection
+#   - Resolution optimisation (0.5–2.0)
+#   - 500 bootstrap iterations
+#   - 80% pathway resampling without replacement
+#   - 80% sample resampling without replacement
+#   - Geometric-mean stability (pathway ARI and sample ARI)
+#   - Entropy-weighted composite score
 #
-# Inputs:
+# Input:
 #   example_output/gmm_filtering/filtered_gsva_scores.csv
 #
 # Outputs:
 #   example_output/module_discovery/
 #
-# Reproducibility:
-#   Random seed: 42
-#   Bootstrap iterations: 500
-#   Pathway resampling: 80% without replacement
-#   Sample resampling: 80% without replacement
-#
 # ============================================================================
 
 
-# ============================================================================
-# 1. Load Libraries
-# ============================================================================
+# 1. Load libraries -----------------------------------------------------------
 
 suppressPackageStartupMessages({
   library(tidyverse)
@@ -37,12 +35,9 @@ suppressPackageStartupMessages({
 })
 
 
-# ============================================================================
-# 2. Reproducibility and Parameters
-# ============================================================================
+# 2. Reproducibility and parameters -------------------------------------------
 
-random_seed <- 42
-set.seed(random_seed)
+set.seed(123)
 
 n_boot <- 500
 bootstrap_fraction <- 0.80
@@ -54,9 +49,7 @@ resolution_grid <- seq(
 )
 
 
-# ============================================================================
-# 3. Setup
-# ============================================================================
+# 3. Setup --------------------------------------------------------------------
 
 output_dir <- "example_output/module_discovery"
 
@@ -67,9 +60,7 @@ dir.create(
 )
 
 
-# ============================================================================
-# 4. Load Filtered GSVA Matrix
-# ============================================================================
+# 4. Load filtered GSVA matrix -------------------------------------------------
 
 gsva_scores <- read.csv(
   "example_output/gmm_filtering/filtered_gsva_scores.csv",
@@ -77,16 +68,10 @@ gsva_scores <- read.csv(
   check.names = FALSE
 )
 
-# The input matrix is pathways x samples.
-# Transpose it so rows represent samples and columns represent pathways.
 datExpr <- as.data.frame(t(as.matrix(gsva_scores)))
 
 if (nrow(datExpr) < 3 || ncol(datExpr) < 3) {
   stop("The filtered GSVA matrix must contain at least 3 samples and 3 pathways.")
-}
-
-if (is.null(rownames(datExpr)) || is.null(colnames(datExpr))) {
-  stop("Sample and pathway names must be present in the filtered GSVA matrix.")
 }
 
 if (anyDuplicated(rownames(datExpr)) || anyDuplicated(colnames(datExpr))) {
@@ -98,29 +83,27 @@ if (!all(vapply(datExpr, is.numeric, logical(1)))) {
 }
 
 if (any(!is.finite(as.matrix(datExpr)))) {
-  stop("The filtered GSVA matrix contains NA, NaN, or infinite values.")
+  stop("The filtered GSVA matrix contains non-finite values.")
 }
 
 message(
   sprintf(
-    "Loaded filtered GSVA matrix: %d pathways x %d samples",
+    "Loaded GSVA matrix: %d pathways x %d samples",
     ncol(datExpr),
     nrow(datExpr)
   )
 )
 
 
-# ============================================================================
-# 5. Soft-threshold Selection
-# ============================================================================
+# 5. Soft-threshold selection --------------------------------------------------
 
 powers <- 1:20
 
 sft <- pickSoftThreshold(
   datExpr,
   powerVector = powers,
-  networkType = "signed",
-  verbose = 0
+  verbose = 0,
+  networkType = "signed"
 )
 
 fit_df <- sft$fitIndices
@@ -133,36 +116,32 @@ eligible_powers <- fit_df$Power[
 ]
 
 if (length(eligible_powers) > 0) {
-  # Select the smallest power achieving scale-free topology fit > 0.8.
-  optimal_power <- min(eligible_powers)
+
+  optimal_power <- fit_df$Power[
+    which(fit_df$SFT.R.sq > 0.8)[1]
+  ]
+
 } else {
-  # If no power exceeds the threshold, select the power with the highest
-  # finite scale-free topology fit.
+
   finite_fit <- which(is.finite(fit_df$SFT.R.sq))
 
   if (length(finite_fit) == 0) {
     stop("Soft-threshold selection failed: no finite scale-free fit values.")
   }
 
-  best_fit_index <- finite_fit[
-    which.max(fit_df$SFT.R.sq[finite_fit])
+  optimal_power <- fit_df$Power[
+    finite_fit[which.max(fit_df$SFT.R.sq[finite_fit])]
   ]
-
-  optimal_power <- fit_df$Power[best_fit_index]
 
   warning(
     "No power achieved SFT.R.sq > 0.8; using the power with the highest finite fit."
   )
 }
 
-message(
-  paste("Selected soft-threshold power:", optimal_power)
-)
+message("Selected soft-threshold power: ", optimal_power)
 
 
-# ============================================================================
-# 6. Adjacency and Graph Construction
-# ============================================================================
+# 6. Adjacency and graph construction -----------------------------------------
 
 adjacency_matrix <- adjacency(
   datExpr,
@@ -177,23 +156,20 @@ graph <- graph_from_adjacency_matrix(
   diag = FALSE
 )
 
-# Explicitly preserve pathway names as graph vertex names.
 V(graph)$name <- colnames(datExpr)
 
 message(
   sprintf(
-    "Constructed graph with %d nodes and %d edges",
+    "Constructed graph: %d nodes and %d edges",
     vcount(graph),
     ecount(graph)
   )
 )
 
 
-# ============================================================================
-# 7. Helper Functions
-# ============================================================================
+# 7. Helper functions ---------------------------------------------------------
 
-# Run Leiden and return a membership vector explicitly named by pathway.
+# Leiden clustering with pathway names retained.
 run_leiden <- function(graph_object, resolution_value) {
 
   leiden_result <- cluster_leiden(
@@ -210,7 +186,7 @@ run_leiden <- function(graph_object, resolution_value) {
 }
 
 
-# Calculate the mean absolute pairwise correlation within a module.
+# Mean absolute pairwise correlation within a module.
 calculate_mapc <- function(pathways, expression_matrix) {
 
   if (length(pathways) < 2) {
@@ -225,7 +201,8 @@ calculate_mapc <- function(pathways, expression_matrix) {
 
   lower_values <- module_cor[lower.tri(module_cor)]
 
-  if (length(lower_values) == 0 || all(!is.finite(lower_values))) {
+  if (length(lower_values) == 0 ||
+      all(!is.finite(lower_values))) {
     return(NA_real_)
   }
 
@@ -233,17 +210,38 @@ calculate_mapc <- function(pathways, expression_matrix) {
 }
 
 
-# Min-max scale a metric across resolutions.
-# A constant metric receives 0.5 at every resolution.
-scale_metric <- function(x) {
+# Entropy-based weighting, matching the original implementation.
+entropy_weights <- function(metric_matrix) {
 
-  finite_values <- x[is.finite(x)]
+  row_sums <- rowSums(metric_matrix)
 
-  if (length(finite_values) != length(x)) {
-    stop("A metric contains non-finite values; entropy weighting cannot proceed.")
+  probs <- sweep(
+    metric_matrix,
+    1,
+    row_sums,
+    FUN = "/"
+  )
+
+  probs[is.na(probs)] <- 0
+
+  entropy <- -colSums(
+    probs * log(probs + 1e-9)
+  ) / log(nrow(metric_matrix))
+
+  divergence <- 1 - entropy
+
+  if (sum(divergence) == 0) {
+    return(rep(1 / ncol(metric_matrix), ncol(metric_matrix)))
   }
 
-  metric_range <- range(x)
+  divergence / sum(divergence)
+}
+
+
+# Min-max normalisation.
+rescale_metric <- function(x) {
+
+  metric_range <- range(x, na.rm = TRUE)
 
   if (diff(metric_range) == 0) {
     return(rep(0.5, length(x)))
@@ -253,45 +251,15 @@ scale_metric <- function(x) {
 }
 
 
-# Calculate the information divergence (1 - normalized entropy) for one metric.
-calculate_entropy_divergence <- function(x) {
+# 8. Resolution-wise Leiden clustering and bootstrap stability ---------------
 
-  if (length(x) < 2 || any(!is.finite(x)) || any(x < 0)) {
-    stop("Entropy calculation requires at least two finite, non-negative values.")
-  }
-
-  total <- sum(x)
-
-  # A constant metric is represented by equal normalized proportions and
-  # therefore has zero information divergence.
-  if (total == 0) {
-    return(0)
-  }
-
-  proportions <- x / total
-  positive_proportions <- proportions[proportions > 0]
-
-  entropy <- -sum(
-    positive_proportions * log(positive_proportions)
-  ) / log(length(x))
-
-  1 - entropy
-}
-
-
-# ============================================================================
-# 8. Resolution-wise Leiden Clustering and Bootstrap Stability
-# ============================================================================
-
-results_df <- map_dfr(
+multi_res_results <- map_dfr(
   resolution_grid,
   function(resolution) {
 
     message("Testing Leiden resolution: ", resolution)
 
-    # ------------------------------------------------------------------------
-    # 8.1 Original Leiden partition at this resolution
-    # ------------------------------------------------------------------------
+    # 8.1 Original Leiden partition ------------------------------------------
 
     original_membership <- run_leiden(
       graph,
@@ -309,17 +277,12 @@ results_df <- map_dfr(
     num_modules <- n_distinct(module_df$Module)
 
     if (num_modules < 1) {
-      stop(
-        paste(
-          "No modules containing at least two pathways were identified",
-          "at resolution", resolution
-        )
-      )
+      stop("No modules containing at least two pathways at resolution ",
+           resolution)
     }
 
-    # ------------------------------------------------------------------------
-    # 8.2 Module-level correlation structure (MAPC)
-    # ------------------------------------------------------------------------
+
+    # 8.2 MAPC ----------------------------------------------------------------
 
     mapc_df <- module_df %>%
       group_by(Module) %>%
@@ -336,36 +299,23 @@ results_df <- map_dfr(
         )
       )
 
-    valid_mapc <- is.finite(mapc_df$MAPC) &
-      is.finite(mapc_df$n_pathways) &
-      mapc_df$n_pathways > 0
-
-    if (!any(valid_mapc)) {
-      stop(
-        paste("MAPC could not be calculated at resolution", resolution)
-      )
-    }
-
-    weighted_mapc <- weighted.mean(
-      mapc_df$MAPC[valid_mapc],
-      mapc_df$n_pathways[valid_mapc]
+    weighted_avg_mapc <- weighted.mean(
+      mapc_df$MAPC,
+      mapc_df$n_pathways,
+      na.rm = TRUE
     )
 
 
-    # ------------------------------------------------------------------------
-    # 8.3 Bootstrap stability: pathway and sample resampling
-    # ------------------------------------------------------------------------
+    # 8.3 Bootstrap stability -------------------------------------------------
 
-    pathway_ari <- rep(NA_real_, n_boot)
-    sample_ari <- rep(NA_real_, n_boot)
+    ari_path <- rep(NA_real_, n_boot)
+    ari_sample <- rep(NA_real_, n_boot)
 
     for (b in seq_len(n_boot)) {
 
-      # ----------------------------------------------------------------------
-      # A. Pathway resampling: sample 80% of pathways without replacement
-      # ----------------------------------------------------------------------
+      # A. Pathway resampling: 80% without replacement -----------------------
 
-      boot_pathways <- sample(
+      boot_paths <- sample(
         colnames(datExpr),
         size = floor(bootstrap_fraction * ncol(datExpr)),
         replace = FALSE
@@ -373,40 +323,34 @@ results_df <- map_dfr(
 
       graph_boot <- induced_subgraph(
         graph,
-        vids = V(graph)[name %in% boot_pathways]
+        vids = V(graph)[name %in% boot_paths]
       )
 
-      bootstrap_pathway_membership <- run_leiden(
+      comm_boot <- run_leiden(
         graph_boot,
         resolution
       )
 
-      pathway_overlap <- intersect(
-        module_df$Pathway,
-        names(bootstrap_pathway_membership)
+      overlap <- intersect(
+        boot_paths,
+        module_df$Pathway
       )
 
-      if (length(pathway_overlap) > 2) {
+      if (length(overlap) > 2) {
 
-        original_pathway_labels <- module_df$Module[
-          match(pathway_overlap, module_df$Pathway)
-        ]
-
-        bootstrap_pathway_labels <- paste0(
-          "Module_",
-          bootstrap_pathway_membership[pathway_overlap]
-        )
-
-        pathway_ari[b] <- adjustedRandIndex(
-          original_pathway_labels,
-          bootstrap_pathway_labels
+        ari_path[b] <- adjustedRandIndex(
+          module_df$Module[
+            match(overlap, module_df$Pathway)
+          ],
+          paste0(
+            "Module_",
+            comm_boot[overlap]
+          )
         )
       }
 
 
-      # ----------------------------------------------------------------------
-      # B. Sample resampling: sample 80% of samples without replacement
-      # ----------------------------------------------------------------------
+      # B. Sample resampling: 80% without replacement ------------------------
 
       boot_samples <- sample(
         rownames(datExpr),
@@ -420,8 +364,6 @@ results_df <- map_dfr(
         drop = FALSE
       ]
 
-      # Recalculate the adjacency matrix using the same soft-threshold
-      # power selected from the original discovery matrix.
       adjacency_boot <- adjacency(
         datExpr_boot,
         power = optimal_power,
@@ -437,30 +379,26 @@ results_df <- map_dfr(
 
       V(graph_sample)$name <- colnames(datExpr_boot)
 
-      bootstrap_sample_membership <- run_leiden(
+      comm_boot_sample <- run_leiden(
         graph_sample,
         resolution
       )
 
-      sample_overlap <- intersect(
+      overlap_sample <- intersect(
         module_df$Pathway,
-        names(bootstrap_sample_membership)
+        names(comm_boot_sample)
       )
 
-      if (length(sample_overlap) > 2) {
+      if (length(overlap_sample) > 2) {
 
-        original_sample_labels <- module_df$Module[
-          match(sample_overlap, module_df$Pathway)
-        ]
-
-        bootstrap_sample_labels <- paste0(
-          "Module_",
-          bootstrap_sample_membership[sample_overlap]
-        )
-
-        sample_ari[b] <- adjustedRandIndex(
-          original_sample_labels,
-          bootstrap_sample_labels
+        ari_sample[b] <- adjustedRandIndex(
+          module_df$Module[
+            match(overlap_sample, module_df$Pathway)
+          ],
+          paste0(
+            "Module_",
+            comm_boot_sample[overlap_sample]
+          )
         )
       }
 
@@ -468,7 +406,7 @@ results_df <- map_dfr(
       if (b %% 100 == 0) {
         message(
           sprintf(
-            "  Resolution %.1f: completed %d/%d bootstrap iterations",
+            "Resolution %.1f: completed %d/%d bootstrap iterations",
             resolution,
             b,
             n_boot
@@ -478,41 +416,25 @@ results_df <- map_dfr(
     }
 
 
-    # ------------------------------------------------------------------------
-    # 8.4 Mean ARI for each resampling procedure
-    # ------------------------------------------------------------------------
+    # 8.4 Mean ARI ------------------------------------------------------------
 
-    valid_pathway_ari <- pathway_ari[is.finite(pathway_ari)]
-    valid_sample_ari <- sample_ari[is.finite(sample_ari)]
+    mean_pathway_ari <- mean(ari_path, na.rm = TRUE)
+    mean_sample_ari <- mean(ari_sample, na.rm = TRUE)
 
-    if (length(valid_pathway_ari) == 0 ||
-        length(valid_sample_ari) == 0) {
-      stop(
-        paste(
-          "Insufficient valid bootstrap ARI values at resolution",
-          resolution,
-          "- inspect pathway/sample overlap and clustering results."
-        )
-      )
+    if (!is.finite(mean_pathway_ari) ||
+        !is.finite(mean_sample_ari)) {
+      stop("Insufficient valid bootstrap ARI values at resolution ",
+           resolution)
     }
 
-    mean_pathway_ari <- mean(valid_pathway_ari)
-    mean_sample_ari <- mean(valid_sample_ari)
 
+    # 8.5 Geometric stability -------------------------------------------------
 
-    # ------------------------------------------------------------------------
-    # 8.5 Geometric stability
-    # ------------------------------------------------------------------------
-
-    # The geometric mean of ARI values is real-valued only when both means
-    # are non-negative. Do not silently transform negative ARI values.
     if (mean_pathway_ari < 0 || mean_sample_ari < 0) {
       stop(
-        paste0(
-          "A mean ARI is negative at resolution ", resolution,
-          ". The geometric mean specified in the Methods is not real-valued ",
-          "for this result. Review the stability definition before proceeding."
-        )
+        "Negative mean ARI encountered at resolution ",
+        resolution,
+        ". The geometric mean cannot be calculated."
       )
     }
 
@@ -521,85 +443,56 @@ results_df <- map_dfr(
     )
 
 
-    # ------------------------------------------------------------------------
-    # 8.6 Return resolution-level metrics
-    # ------------------------------------------------------------------------
+    # 8.6 Return resolution-level metrics ------------------------------------
 
     tibble(
       Resolution = resolution,
       Num_Modules = num_modules,
-      Weighted_MAPC = weighted_mapc,
-      Mean_Pathway_ARI = mean_pathway_ari,
-      Mean_Sample_ARI = mean_sample_ari,
-      Valid_Pathway_Bootstraps = length(valid_pathway_ari),
-      Valid_Sample_Bootstraps = length(valid_sample_ari),
-      GeoStability = geo_stability
+      Weighted_Avg_MAPC = weighted_avg_mapc,
+      Geo_Stability = geo_stability
     )
   }
 )
 
 
-# ============================================================================
-# 9. Entropy-weighted Composite Score Optimisation
-# ============================================================================
+# 9. Entropy-weighted composite score -----------------------------------------
 
-results_df <- results_df %>%
-  mutate(
-    MAPC_Norm = scale_metric(Weighted_MAPC),
-    Stability_Norm = scale_metric(GeoStability)
-  )
-
-mapc_divergence <- calculate_entropy_divergence(
-  results_df$MAPC_Norm
+metric_cols <- c(
+  "Weighted_Avg_MAPC",
+  "Geo_Stability"
 )
 
-stability_divergence <- calculate_entropy_divergence(
-  results_df$Stability_Norm
+metrics_norm <- as.data.frame(
+  lapply(
+    multi_res_results[, metric_cols],
+    rescale_metric
+  )
 )
 
-total_divergence <- mapc_divergence + stability_divergence
+weights <- entropy_weights(
+  as.matrix(metrics_norm)
+)
 
-if (total_divergence == 0) {
+composite <- as.matrix(metrics_norm) %*% weights
 
-  # Both metrics contain no information for distinguishing resolutions.
-  # Equal weights are used as a neutral fallback.
-  mapc_weight <- 0.5
-  stability_weight <- 0.5
+multi_res_results$Composite_Score <- as.numeric(composite)
 
-} else {
+multi_res_results <- bind_cols(
+  multi_res_results,
+  metrics_norm %>%
+    rename_with(~ paste0(.x, "_Norm"))
+)
 
-  mapc_weight <- mapc_divergence / total_divergence
-  stability_weight <- stability_divergence / total_divergence
-}
-
-results_df <- results_df %>%
-  mutate(
-    MAPC_Weight = mapc_weight,
-    Stability_Weight = stability_weight,
-    Composite_Score = (
-      MAPC_Weight * MAPC_Norm +
-        Stability_Weight * Stability_Norm
-    )
-  )
-
-best_resolution <- results_df$Resolution[
-  which.max(results_df$Composite_Score)
+best_row <- multi_res_results[
+  which.max(multi_res_results$Composite_Score),
 ]
 
-message("Optimal resolution selected: ", best_resolution)
-message("MAPC entropy weight: ", round(mapc_weight, 4))
-message("GeoStability entropy weight: ", round(stability_weight, 4))
+best_resolution <- best_row$Resolution
 
-write.csv(
-  results_df,
-  file.path(output_dir, "resolution_metrics.csv"),
-  row.names = FALSE
-)
+message("Selected Leiden resolution: ", best_resolution)
 
 
-# ============================================================================
-# 10. Final Leiden Clustering
-# ============================================================================
+# 10. Final Leiden clustering -------------------------------------------------
 
 final_membership <- run_leiden(
   graph,
@@ -608,15 +501,23 @@ final_membership <- run_leiden(
 
 module_assignments <- tibble(
   Pathway = names(final_membership),
-  Module = paste0("Module_", unname(final_membership))
+  Module = paste0(
+    "Module_",
+    unname(final_membership)
+  )
 ) %>%
   group_by(Module) %>%
   filter(n() >= 2) %>%
   ungroup()
 
+module_scores_df <- tibble::rownames_to_column(
+  module_scores_df,
+  var = "Sample_ID"
+)
+
 write.csv(
-  module_assignments,
-  file.path(output_dir, "module_assignments.csv"),
+  module_scores_df,
+  file.path(output_dir, "module_scores.csv"),
   row.names = FALSE
 )
 
@@ -626,12 +527,11 @@ message(
 )
 
 
-# ============================================================================
-# 11. Module Score Generation
-# ============================================================================
+# 11. Final module scores and PC1 loadings -------------------------------
 
-module_scores <- list()
-pc1_loadings <- list()
+module_scores_list <- list()
+loadings_list <- list()
+means_list <- list()
 
 for (module_name in unique(module_assignments$Module)) {
 
@@ -639,15 +539,19 @@ for (module_name in unique(module_assignments$Module)) {
     module_assignments$Module == module_name
   ]
 
-  module_matrix <- datExpr[
+  valid_cols <- datExpr[
     ,
     module_pathways,
     drop = FALSE
   ]
 
-  if (ncol(module_matrix) == 1) {
+  if (ncol(valid_cols) == 0) {
+    next
+  }
 
-    score <- module_matrix[, 1]
+  if (ncol(valid_cols) == 1) {
+
+    score <- valid_cols[, 1]
 
     loading_df <- tibble(
       Pathway = module_pathways,
@@ -655,31 +559,91 @@ for (module_name in unique(module_assignments$Module)) {
       PC1_Loading = 1
     )
 
+    means_df <- tibble(
+      Pathway = module_pathways,
+      Module = module_name,
+      Pathway_Mean = mean(score)
+    )
+
+  } else if (all(apply(valid_cols, 2, var) == 0)) {
+
+    score <- rep(0, nrow(datExpr))
+
+    loading_df <- tibble(
+      Pathway = module_pathways,
+      Module = module_name,
+      PC1_Loading = 0
+    )
+
+    means_df <- tibble(
+      Pathway = module_pathways,
+      Module = module_name,
+      Pathway_Mean = 0
+    )
+
   } else {
 
     pca <- prcomp(
-      module_matrix,
-      center = TRUE,
+      valid_cols,
       scale. = TRUE
     )
 
-    score <- pca$x[, 1]
+    v1 <- pca$rotation[, 1]
+
+    score <- as.matrix(
+      scale(
+        valid_cols,
+        center = pca$center,
+        scale = FALSE
+      )
+    ) %*% v1
+
+    # Orient PC1 consistently with the mean pathway activity.
+    if (
+      abs(cor(score, rowMeans(valid_cols))) <
+      abs(cor(-score, rowMeans(valid_cols)))
+    ) {
+      score <- -score
+      v1 <- -v1
+    }
 
     loading_df <- tibble(
-      Pathway = rownames(pca$rotation),
+      Pathway = names(v1),
       Module = module_name,
-      PC1_Loading = pca$rotation[, 1]
+      PC1_Loading = as.numeric(v1)
+    )
+
+    means_df <- tibble(
+      Pathway = names(pca$center),
+      Module = module_name,
+      Pathway_Mean = as.numeric(pca$center)
     )
   }
 
-  module_scores[[module_name]] <- score
-  pc1_loadings[[module_name]] <- loading_df
+  module_scores_list[[module_name]] <- as.numeric(score)
+  loadings_list[[module_name]] <- loading_df
+  means_list[[module_name]] <- means_df
 }
 
-module_scores_df <- as.data.frame(module_scores)
-pc1_loadings_df <- bind_rows(pc1_loadings)
 
-# Preserve sample identifiers as row names, matching the original output format.
+module_scores_df <- as.data.frame(
+  module_scores_list
+)
+
+rownames(module_scores_df) <- rownames(datExpr)
+
+pc1_loadings_df <- bind_rows(loadings_list)
+pathway_means_df <- bind_rows(means_list)
+
+
+# 12. Export final outputs -----------------------------------------------------
+
+write.csv(
+  multi_res_results,
+  file.path(output_dir, "multi_res_metrics_summary.csv"),
+  row.names = FALSE
+)
+
 write.csv(
   module_scores_df,
   file.path(output_dir, "module_scores.csv"),
@@ -692,74 +656,48 @@ write.csv(
   row.names = FALSE
 )
 
-
-# ============================================================================
-# 12. Resolution Optimisation Plot
-# ============================================================================
-
-p_resolution <- ggplot(
-  results_df,
-  aes(
-    x = Resolution,
-    y = Composite_Score
-  )
-) +
-  geom_line(
-    linewidth = 1,
-    color = "#1F77B4"
-  ) +
-  geom_point(
-    size = 2,
-    color = "#D62728"
-  ) +
-  geom_vline(
-    xintercept = best_resolution,
-    linetype = "dashed"
-  ) +
-  theme_bw() +
-  labs(
-    title = "Entropy-weighted Composite Score Across Leiden Resolutions",
-    x = "Leiden resolution",
-    y = "Composite score"
-  )
-
-ggsave(
-  file.path(output_dir, "resolution_optimization.svg"),
-  p_resolution,
-  width = 7,
-  height = 5,
-  bg = "white"
+write.csv(
+  pathway_means_df,
+  file.path(output_dir, "module_pathway_means.csv"),
+  row.names = FALSE
 )
 
 
-# ============================================================================
-# 13. Module Correlation Heatmap
-# ============================================================================
+# 13. Final module correlation heatmap ----------------------------------------
 
-module_score_matrix <- as.data.frame(module_scores_df)
+if (ncol(module_scores_df) > 1) {
 
-if (ncol(module_score_matrix) > 1) {
-
-  module_cor <- cor(
-    module_score_matrix,
-    use = "pairwise.complete.obs"
+  module_cor <- abs(
+    cor(
+      module_scores_df,
+      use = "pairwise.complete.obs"
+    )
   )
 
-  color_fun <- colorRamp2(
-    c(-1, 0, 1),
+  col_fun <- colorRamp2(
+    c(0, 0.5, 1),
     c("blue", "white", "red")
   )
 
   heatmap_plot <- Heatmap(
     module_cor,
-    name = "Correlation",
-    col = color_fun
+    name = "Abs Correlation",
+    col = col_fun,
+    cluster_rows = TRUE,
+    cluster_columns = TRUE,
+    column_names_rot = 45,
+    show_row_dend = TRUE,
+    show_column_dend = TRUE
   )
 
   svg(
-    file.path(output_dir, "module_correlation_heatmap.svg"),
+    file.path(
+      output_dir,
+      "module_correlation_heatmap.svg"
+    ),
     width = 7,
-    height = 7
+    height = 7,
+    bg = "white"
   )
 
   draw(heatmap_plot)
@@ -767,27 +705,5 @@ if (ncol(module_score_matrix) > 1) {
 }
 
 
-# ============================================================================
-# 14. Save Reproducibility Information
-# ============================================================================
-
-writeLines(
-  c(
-    paste("Random seed:", random_seed),
-    paste("Bootstrap iterations:", n_boot),
-    paste("Bootstrap fraction:", bootstrap_fraction),
-    paste("Selected soft-threshold power:", optimal_power),
-    paste("Optimal Leiden resolution:", best_resolution),
-    paste("Number of final modules:", n_distinct(module_assignments$Module)),
-    paste("MAPC entropy weight:", mapc_weight),
-    paste("GeoStability entropy weight:", stability_weight)
-  ),
-  con = file.path(output_dir, "analysis_parameters.txt")
-)
-
-capture.output(
-  sessionInfo(),
-  file = file.path(output_dir, "sessionInfo.txt")
-)
-
-message("SPARK graph-based module discovery completed successfully.")
+message("SPARK graph-based module discovery completed.")
+message("Outputs saved to: ", normalizePath(output_dir))
