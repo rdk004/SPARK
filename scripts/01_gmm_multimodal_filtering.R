@@ -180,7 +180,7 @@ write.csv(
 )
 
 
-# 6. Generate the High-Impact Delta-BIC Distribution Figure -------------------
+# 6. Generate the Delta-BIC Distribution Figure -------------------
 
 # Basic statistics
 total_pathways <- nrow(gmm_df)
@@ -286,7 +286,7 @@ p_bic <- p_bic +
 
 # Export SVG
 ggsave(
-  filename = file.path(output_dir, "bic_distribution.svg"),
+  filename = file.path(output_dir, "bic_distribution.png"),
   plot = p_bic,
   width = 8,
   height = 6,
