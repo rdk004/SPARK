@@ -174,7 +174,7 @@ run_leiden <- function(graph_object, resolution_value) {
 
   leiden_result <- cluster_leiden(
     graph_object,
-    resolution = resolution_value,
+    resolution_parameter = resolution_value,
     objective_function = "modularity",
     n_iterations = -1
   )
@@ -510,17 +510,6 @@ module_assignments <- tibble(
   filter(n() >= 2) %>%
   ungroup()
 
-module_scores_df <- tibble::rownames_to_column(
-  module_scores_df,
-  var = "Sample_ID"
-)
-
-write.csv(
-  module_scores_df,
-  file.path(output_dir, "module_scores.csv"),
-  row.names = FALSE
-)
-
 message(
   "Final number of modules: ",
   n_distinct(module_assignments$Module)
@@ -631,6 +620,11 @@ module_scores_df <- as.data.frame(
 )
 
 rownames(module_scores_df) <- rownames(datExpr)
+
+module_scores_df <- tibble::rownames_to_column(
+  module_scores_df,
+  var = "Sample_ID"
+)
 
 pc1_loadings_df <- bind_rows(loadings_list)
 pathway_means_df <- bind_rows(means_list)
